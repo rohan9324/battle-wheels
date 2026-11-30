@@ -546,9 +546,16 @@ class GameManager
 
             $now = ApiSecurity::now();
 
-            $updatedAt = $this->timestampMs(
-                $state['updated_at']
-            ) ?? $now;
+       $updatedAt = (int) (
+    $state['last_movement_at'] ?? 0
+);
+
+if ($updatedAt <= 0) {
+
+    $updatedAt = $this->timestampMs(
+        $state['updated_at']
+    ) ?? $now;
+}
 
             $startAt = $this->timestampMs(
                 $match['started_at']
@@ -633,6 +640,7 @@ class GameManager
                     rotation = :rotation,
                     speed = :speed,
                     last_input_sequence = :sequence,
+                    last_movement_at = :last_movement_at,
                     state_version = state_version + 1,
                     updated_at = CURRENT_TIMESTAMP(3)
                  WHERE match_id = :match_id
@@ -645,6 +653,7 @@ class GameManager
                 'rotation' => $rotation,
                 'speed' => $speed,
                 'sequence' => $sequence,
+                'last_movement_at' => $now,
                 'match_id' => $matchId,
                 'player_id' => $playerId
             ]);

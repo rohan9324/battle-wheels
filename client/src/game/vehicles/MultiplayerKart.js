@@ -9,11 +9,17 @@ import useKeyboardControls from "../controls/KeyboardControls";
 import { KARTS } from "../../config/KartConfig";
 import { DRIVERS } from "../../config/DriverConfig";
 
+import { getWeaponById } from "../weapons/WeaponConfig";
+
 import {
     resolveKartMovement,
     isKartRotationBlocked,
     KART_COLLISION_CONFIG,
 } from "../physics/KartCollision";
+
+// ==========================================
+// MULTIPLAYER KART SETTINGS
+// ==========================================
 
 const SETTINGS = {
     maxSpeed: 24,
@@ -24,10 +30,15 @@ const SETTINGS = {
     steeringSpeed: 2.2,
 };
 
+// ==========================================
+// MAIN MULTIPLAYER KART
+// ==========================================
+
 export default function MultiplayerKart({
     player,
     isLocal,
     movementRef,
+    fireRequestRef,
     canDrive,
     movementLimit,
 }) {
@@ -46,13 +57,44 @@ export default function MultiplayerKart({
 
     const initialized = useRef(false);
 
+    const previousFireInput = useRef(false);
+
+    const initialPosition = useRef([
+        Number(player.position_x) || 0,
+        0,
+        Number(player.position_z) || 0,
+    ]);
+
+    // ======================================
+    // MULTIPLAYER WEAPON ENTITY
+    // ======================================
+
+    const weaponEntity = useRef({
+        alive: true,
+        weapon: null,
+        ammo: 0,
+        firing: false,
+    });
+
+    // ======================================
+    // SELECT KART
+    // ======================================
+
     const kart = KARTS.find(
         item => item.id === player.kart_id
     ) || KARTS[0];
 
+    // ======================================
+    // SELECT DRIVER
+    // ======================================
+
     const driver = DRIVERS.find(
         item => item.id === player.driver_id
     ) || DRIVERS[0];
+
+    // ======================================
+    // MAIN FRAME UPDATE
+    // ======================================
 
     useFrame((state, delta) => {
 
@@ -62,11 +104,50 @@ export default function MultiplayerKart({
 
         const dt = Math.min(delta, 0.05);
 
-        const targetX = Number(player.position_x);
-        const targetZ = Number(player.position_z);
-        const targetRotation = Number(player.rotation);
+        const targetX =
+            Number(player.position_x) || 0;
 
-        object.visible = Boolean(player.is_alive);
+        const targetZ =
+            Number(player.position_z) || 0;
+
+        const targetRotation =
+            Number(player.rotation) || 0;
+
+        const isAlive =
+            Number(player.is_alive) === 1;
+
+        const isFiring =
+            Number(player.is_firing) === 1;
+
+        const currentAmmo =
+            Number(player.ammo) || 0;
+
+        // ==================================
+        // SERVER WEAPON SYNCHRONIZATION
+        // ==================================
+
+        weaponEntity.current.alive = isAlive;
+
+        weaponEntity.current.weapon =
+            player.weapon_id
+                ? getWeaponById(player.weapon_id)
+                : null;
+
+        weaponEntity.current.ammo =
+            currentAmmo;
+
+        weaponEntity.current.firing =
+            isFiring;
+
+        // ==================================
+        // PLAYER VISIBILITY
+        // ==================================
+
+        object.visible = isAlive;
+
+        // ==================================
+        // INITIAL SPAWN POSITION
+        // ==================================
 
         if (!initialized.current) {
 
@@ -108,33 +189,56 @@ export default function MultiplayerKart({
 
             const difference = Math.atan2(
                 Math.sin(
-                    targetRotation - object.rotation.y
+                    targetRotation -
+                    object.rotation.y
                 ),
                 Math.cos(
-                    targetRotation - object.rotation.y
+                    targetRotation -
+                    object.rotation.y
                 )
             );
 
             object.rotation.y +=
                 difference * smoothing;
 
+            // ==============================
+            // REMOTE WHEEL ANIMATION
+            // ==============================
+
+            const remoteSpeed =
+                Number(player.speed) || 0;
+
+            object.children.forEach(child => {
+
+                if (child.name === "kartWheel") {
+
+                    child.rotation.x -=
+                        (remoteSpeed / 0.48) * dt;
+                }
+            });
+
             return;
         }
 
         // ==================================
-        // LOCAL PLAYER MOVEMENT
+        // LOCAL PLAYER INPUT
         // ==================================
 
-        if (!canDrive || !player.is_alive) {
+        const input = keys.current;
 
-            speed.current = 0;
+        const firePressed =
+            Boolean(input.fire);
 
-            movementRef.current = null;
+        const newFirePress =
+            firePressed &&
+            !previousFireInput.current;
 
-            return;
-        }
+        previousFireInput.current =
+            firePressed;
 
-        // Apply server correction when required.
+        // ==================================
+        // APPLY SERVER CORRECTION
+        // ==================================
 
         if (movementRef.current?.correction) {
 
@@ -150,11 +254,36 @@ export default function MultiplayerKart({
             heading.current =
                 Number(correction.rotation);
 
+            object.rotation.y =
+                heading.current;
+
             speed.current =
                 Number(correction.speed) || 0;
+
+            movementRef.current = null;
         }
 
-        const input = keys.current;
+        // ==================================
+        // DISABLE MOVEMENT WHEN REQUIRED
+        // ==================================
+
+        if (!canDrive || !isAlive) {
+
+            speed.current = 0;
+
+            movementRef.current = null;
+
+            if (fireRequestRef) {
+
+                fireRequestRef.current = null;
+            }
+
+            return;
+        }
+
+        // ==================================
+        // FORWARD MOVEMENT
+        // ==================================
 
         if (input.forward && !input.backward) {
 
@@ -164,6 +293,10 @@ export default function MultiplayerKart({
                         ? SETTINGS.braking
                         : SETTINGS.acceleration
                 ) * dt;
+
+        // ==================================
+        // REVERSE MOVEMENT
+        // ==================================
 
         } else if (
             input.backward &&
@@ -176,6 +309,10 @@ export default function MultiplayerKart({
                         ? SETTINGS.braking
                         : SETTINGS.acceleration
                 ) * dt;
+
+        // ==================================
+        // NATURAL FRICTION
+        // ==================================
 
         } else {
 
@@ -197,6 +334,10 @@ export default function MultiplayerKart({
                 );
             }
         }
+
+        // ==================================
+        // SPEED LIMIT
+        // ==================================
 
         speed.current = THREE.MathUtils.clamp(
             speed.current,
@@ -276,6 +417,10 @@ export default function MultiplayerKart({
             heading.current
         );
 
+        // ==================================
+        // MAP BOUNDARY
+        // ==================================
+
         object.position.x =
             THREE.MathUtils.clamp(
                 movement.x,
@@ -291,6 +436,10 @@ export default function MultiplayerKart({
             );
 
         object.position.y = 0;
+
+        // ==================================
+        // COLLISION SPEED REDUCTION
+        // ==================================
 
         if (movement.collided) {
 
@@ -313,7 +462,36 @@ export default function MultiplayerKart({
         };
 
         // ==================================
-        // WHEEL ANIMATION
+        // MULTIPLAYER FIRE REQUEST
+        // ==================================
+
+        if (
+            fireRequestRef &&
+            newFirePress &&
+            player.weapon_id &&
+            currentAmmo > 0 &&
+            !isFiring &&
+            !fireRequestRef.current
+        ) {
+
+            fireRequestRef.current = {
+
+                player_id:
+                    Number(player.player_id),
+
+                life_id:
+                    Number(player.life_id),
+
+                weapon_id:
+                    player.weapon_id,
+
+                requested_at:
+                    Date.now(),
+            };
+        }
+
+        // ==================================
+        // LOCAL WHEEL ANIMATION
         // ==================================
 
         object.children.forEach(child => {
@@ -327,22 +505,39 @@ export default function MultiplayerKart({
 
     });
 
+    // ======================================
+    // RENDER MULTIPLAYER KART
+    // ======================================
+
     return (
 
         <>
 
             <Kart
+
                 ref={kartRef}
+
+                position={initialPosition.current}
+
                 color={kart.color}
+
                 helmetColor={driver.helmetColor}
+
                 suitColor={driver.suitColor}
-                showWeapon={false}
+
+                entity={weaponEntity.current}
+
+                showWeapon={true}
+
                 showShield={false}
+
             />
 
             {isLocal && (
 
-                <FollowCamera target={kartRef} />
+                <FollowCamera
+                    target={kartRef}
+                />
 
             )}
 
